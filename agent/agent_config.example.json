@@ -1,0 +1,13 @@
+{
+  "device_name": "جهاز-السحب-الداخلي",
+  "poll_seconds": 60,
+  "hourly_pull": true,
+  "sources": ["bls", "ups"],
+  "publish_branch": "main",
+  "bls_script": "update_bls_delta.py",
+  "ups_script": "ups_sync_fast.py",
+  "pull_timeout_seconds": 2400,
+  "heartbeat_commit_minutes": 15,
+  "intranet_hosts": ["app.alriyadh.gov.sa", "ups-backoffice.alriyadh.gov.sa"],
+  "cdp_port": 9222
+}

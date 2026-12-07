@@ -87,3 +87,9 @@ form_app.png
 found_page.png
 page_screenshot.png
 sso_test.png
+
+# Internal device agent (runtime)
+agent/agent_config.json
+agent/agent_log.txt
+agent.lock
+!tests/test_requests_model.py

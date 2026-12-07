@@ -1,0 +1,11 @@
+{
+ "device": "جهاز-السحب-الداخلي",
+ "agent_version": "1.0",
+ "heartbeat_at": null,
+ "last_pull_status": "awaiting_first_run",
+ "last_pull_finished_at": null,
+ "hourly_pull": true,
+ "poll_seconds": 60,
+ "sources": {},
+ "note": "يُحدَّث تلقائيًا من وكيل الجهاز الداخلي (agent/internal_agent.py) عند أول تشغيل على الجهاز المرتبط بالشبكة الداخلية"
+}
