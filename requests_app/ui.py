@@ -140,6 +140,10 @@ def sync_panel() -> None:
                 if ok:
                     st.session_state["last_pull_request"] = req
             st.caption("يُنفّذه جهاز السحب الداخلي خلال دقائق • والسحب التلقائي كل ساعة")
+    if status.get("last_pull_status") == "login_required" or status.get("session") == "login_required":
+        st.warning("⚠️ **يلزم تسجيل الدخول**: Chrome مفتوح على صفحة الدخول في جهاز السحب — "
+                   "أكمل الدخول يدويًا هناك (الرمز بيدك على الجهاز) وسيعيد الوكيل المحاولة تلقائيًا كل "
+                   f"{status.get('login_retry_minutes', 10)} دقائق دون أي تدخل آخر.")
     lp = st.session_state.get("last_pull_request")
     if lp and lp.get("request_id") == trigger.get("request_id") and trig_status in {"done", "failed"}:
         (st.success if trig_status == "done" else st.error)(
