@@ -93,3 +93,4 @@ agent/agent_config.json
 agent/agent_log.txt
 agent.lock
 !tests/test_requests_model.py
+!tests/test_agent_autostart.py

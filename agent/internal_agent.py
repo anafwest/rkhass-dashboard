@@ -52,6 +52,16 @@ DEFAULTS = {
     "heartbeat_commit_minutes": 15,
     "intranet_hosts": ["app.alriyadh.gov.sa", "ups-backoffice.alriyadh.gov.sa"],
     "cdp_port": 9222,
+    # تشغيل تلقائي مع إقلاع الجهاز
+    "auto_open_chrome": True,
+    "chrome_path": "",
+    "profile_dir": "chrome_profile",
+    "login_url": "https://app.alriyadh.gov.sa/SSO/faces/login",
+    "requests_url": "https://ups-backoffice.alriyadh.gov.sa/ar/building-license-department?activeTab=requests",
+    "host_resolver": "MAP ups-backoffice.alriyadh.gov.sa 10.111.111.75",
+    "chrome_start_wait_seconds": 45,
+    "boot_network_wait_seconds": 120,
+    "login_retry_minutes": 10,
 }
 
 
@@ -193,11 +203,83 @@ def check_cdp(cfg: dict) -> tuple[bool, str]:
         return False, f"Chrome CDP غير متاح على المنفذ {cfg['cdp_port']}: {e}"
 
 
-def preflight(cfg: dict) -> tuple[bool, dict]:
+def find_chrome(cfg: dict) -> str | None:
+    import shutil as _sh
+    candidates = [
+        cfg.get("chrome_path", ""),
+        os.environ.get("AGENT_CHROME_PATH", ""),
+        os.environ.get("UPS_CHROME_PATH", ""),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        _sh.which("chrome") or "",
+        _sh.which("google-chrome") or "",
+        _sh.which("google-chrome-stable") or "",
+    ]
+    for c in candidates:
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+def chrome_profile_dir(cfg: dict) -> str:
+    p = cfg.get("profile_dir") or "chrome_profile"
+    if not os.path.isabs(p):
+        p = os.path.join(BASE, p)
+    os.makedirs(p, exist_ok=True)
+    return p
+
+
+def start_chrome(cfg: dict) -> tuple[bool, str]:
+    """فتح كروم المخصص تلقائيًا (نفس ملف/منفذ المحركات) على صفحة الدخول."""
+    chrome = find_chrome(cfg)
+    if not chrome:
+        return False, "لم يُعثر على chrome.exe — ثبّت Chrome أو حدّد chrome_path في agent_config.json"
+    prof = chrome_profile_dir(cfg)
+    args = [
+        chrome,
+        f"--remote-debugging-port={cfg['cdp_port']}",
+        "--remote-allow-origins=*",
+        "--no-first-run",
+        "--disable-popup-blocking",
+        f"--user-data-dir={prof}",
+    ]
+    if cfg.get("host_resolver"):
+        args.append(f"--host-resolver-rules={cfg['host_resolver']}")
+    args.append(cfg["login_url"])
+    log("فتح Chrome تلقائيًا على صفحة الدخول (بانتظار تسجيل الدخول اليدوي عند الحاجة)…")
+    try:
+        creation = 0x08000000 if os.name == "nt" else 0
+        subprocess.Popen(args, creationflags=creation)
+    except Exception as e:
+        return False, f"تعذر تشغيل Chrome: {e}"
+    deadline = time.time() + float(cfg.get("chrome_start_wait_seconds", 45))
+    while time.time() < deadline:
+        ok, _ = check_cdp(cfg)
+        if ok:
+            return True, "Chrome فُتح وCDP متاح"
+        time.sleep(1)
+    return False, "فُتح Chrome لكن CDP لم يستجب — أغلق كل نوافذ Chrome ثم أعد المحاولة"
+
+
+def ensure_chrome(cfg: dict) -> tuple[bool, str]:
+    """CDP متاح؟ وإلا افتح كروم تلقائيًا (إن كان مفعّلًا)."""
+    ok, msg = check_cdp(cfg)
+    if ok:
+        return True, msg
+    if not cfg.get("auto_open_chrome", True):
+        return False, msg
+    return start_chrome(cfg)
+
+
+def preflight(cfg: dict, ensure: bool = False) -> tuple[bool, dict]:
     net = check_intranet(cfg)
-    cdp_ok, cdp_msg = check_cdp(cfg)
+    if ensure:
+        cdp_ok, cdp_msg = ensure_chrome(cfg)
+    else:
+        cdp_ok, cdp_msg = check_cdp(cfg)
     net_ok = all(v == "reachable" for v in net.values())
-    report = {"intranet": net, "chrome_cdp": cdp_msg, "ready": bool(net_ok and cdp_ok)}
+    report = {"intranet": net, "chrome_cdp": cdp_msg, "chrome_ready": bool(cdp_ok),
+              "ready": bool(net_ok and cdp_ok)}
     return report["ready"], report
 
 
@@ -257,16 +339,21 @@ def pull_all(cfg: dict, sources: list[str], reason: str) -> dict:
         rc, tail = run_engine("make_parquet.py", cfg)
         details["parquet"] = {"exit_code": rc}
         ok_all = ok_all and rc == 0
+    login_required = any(v.get("exit_code") == 2 for v in details.values() if isinstance(v, dict))
     counts = count_rows()
     for k, v in counts.items():
         details.setdefault(k, {}).update(v)
     checks = verify_counts() if ok_all else {}
     bad = [c for grp in checks.values() for c in grp if c["النتيجة"] != "✅"]
     finished = iso()
+    if login_required:
+        log("يلزم تسجيل الدخول: Chrome مفتوح على صفحة الدخول — أكمل الدخول يدويًا وسيعيد الوكيل المحاولة تلقائيًا")
     status = write_status(
         cfg,
         last_pull_finished_at=finished,
-        last_pull_status="done" if ok_all and not bad else ("done_with_warnings" if ok_all else "failed"),
+        last_pull_status=("login_required" if login_required else
+                          "done" if ok_all and not bad else ("done_with_warnings" if ok_all else "failed")),
+        session="login_required" if login_required else "ok",
         last_pull_reason=reason,
         sources={k: {"rows": v.get("rows", 0), "finished_at": finished, "exit_code": v.get("exit_code")}
                  for k, v in details.items() if k in ("bls", "ups")},
@@ -277,7 +364,8 @@ def pull_all(cfg: dict, sources: list[str], reason: str) -> dict:
         f"agent pull {finished} ({reason})", cfg)
     log(f"النشر: {pub_msg}")
     write_status(cfg)  # نبضة بعد النشر
-    return {"ok": ok_all, "warnings": len(bad), "details": details, "status": status,
+    return {"ok": ok_all, "login_required": login_required, "warnings": len(bad),
+            "details": details, "status": status,
             "published": pub_ok, "publish_msg": pub_msg}
 
 
@@ -310,32 +398,65 @@ def main(argv=None) -> int:
     cfg = load_config()
     sources = [s.strip() for s in args.sources.split(",") if s.strip()] or cfg["sources"]
 
-    ready, report = preflight(cfg)
-    log(f"جاهزية {cfg['device_name']}: {json.dumps(report, ensure_ascii=False)}")
-    write_status(cfg, readiness=report)
     if args.dry_run:
+        ready, report = preflight(cfg, ensure=False)
+        chrome = find_chrome(cfg)
+        report["chrome_exe"] = chrome or "غير موجود"
+        report["auto_open_chrome"] = bool(cfg.get("auto_open_chrome", True))
+        log(f"جاهزية {cfg['device_name']}: {json.dumps(report, ensure_ascii=False)}")
+        write_status(cfg, readiness=report)
         rows = count_rows()
         log(f"صفوف حالية: {rows}")
-        log("الوكيل جاهز" if ready else "الوكيل غير جاهز — راجع الشبكة الداخلية/جلسة Chrome")
-        return 0 if ready else 3
-    if not ready:
-        log("إلغاء: الشبكة الداخلية أو Chrome غير جاهز")
+        if ready:
+            log("الوكيل جاهز: شبكة + Chrome متاحان")
+            return 0
+        if chrome and cfg.get("auto_open_chrome", True):
+            log("الوكيل سيفتح Chrome تلقائيًا عند التشغيل الفعلي (auto_open_chrome)")
+            return 0
+        log("الوكيل غير جاهز — راجع الشبكة الداخلية/Chrome")
         return 3
+
+    # انتظار شبكة الإقلاع (الجهاز للتو اشتغل): نعيد المحاولة حتى المهلة
+    boot_deadline = time.time() + float(cfg.get("boot_network_wait_seconds", 120))
+    while True:
+        ready, report = preflight(cfg, ensure=True)
+        write_status(cfg, readiness=report)
+        if ready:
+            break
+        if args.once or time.time() >= boot_deadline:
+            log(f"غير جاهز بعد: {json.dumps(report, ensure_ascii=False)}")
+            if args.once:
+                return 2 if report.get("chrome_ready") else 3
+            break  # وضع الحلقة: لا نموت — نعيد المحاولة كل دورة
+        log("بانتظار الشبكة الداخلية/Chrome بعد إقلاع الجهاز…")
+        time.sleep(10)
     if not acquire_lock():
         log("وكيل آخر يعمل (agent.lock) — خروج")
         return 0
     try:
         if args.once:
             r = pull_all(cfg, sources, "manual-once")
-            return 0 if r["ok"] else 1
+            if r["ok"]:
+                return 0
+            return 2 if r.get("login_required") else 1
 
         # حلقة: نبض كل دقيقة، سحب كل ساعة، طلبات اللوحة فورًا
+        # عند الإقلاع: سحب فوري أول ما تكتمل الجاهزية (last_hourly=0)
         last_hourly = 0.0
         last_hb_commit = 0.0
+        login_retry_after = 0.0
         handled = (read_json(STATUS_FILE).get("last_trigger_handled") or "")
-        log(f"بدأت حلقة الوكيل — نبض {cfg['poll_seconds']}ث، سحب كل ساعة: {cfg['hourly_pull']}")
+        log(f"بدأت حلقة الوكيل — نبض {cfg['poll_seconds']}ث، سحب كل ساعة: {cfg['hourly_pull']}، فتح Chrome تلقائي: {cfg.get('auto_open_chrome', True)}")
         while True:
-            write_status(cfg)
+            ready, report = preflight(cfg, ensure=True)
+            write_status(cfg, readiness=report)
+            if not ready:
+                log(f"غير جاهز — إعادة المحاولة بعد {cfg['poll_seconds']}ث: شبكة={report['intranet']} | Chrome={report['chrome_cdp']}")
+                if time.time() - last_hb_commit >= cfg["heartbeat_commit_minutes"] * 60:
+                    publish_files(["agent_status.json"], f"agent heartbeat {iso()}", cfg)
+                    last_hb_commit = time.time()
+                time.sleep(cfg["poll_seconds"])
+                continue
             if time.time() - last_hb_commit >= cfg["heartbeat_commit_minutes"] * 60:
                 publish_files(["agent_status.json"], f"agent heartbeat {iso()}", cfg)
                 last_hb_commit = time.time()
@@ -354,9 +475,17 @@ def main(argv=None) -> int:
                 write_status(cfg, last_trigger_handled=tid)
                 publish_files(["sync_trigger.json", "agent_status.json", "data.parquet", "ups_requests.parquet"],
                               f"agent handled pull {tid}", cfg)
-            if cfg["hourly_pull"] and time.time() - last_hourly >= 3600:
-                r = pull_all(cfg, sources, "hourly")
+            due_hourly = cfg["hourly_pull"] and time.time() - last_hourly >= 3600
+            due_login_retry = login_retry_after and time.time() >= login_retry_after
+            if due_hourly or due_login_retry:
+                r = pull_all(cfg, sources, "hourly" if due_hourly else "login-retry")
                 last_hourly = time.time()
+                if r.get("login_required"):
+                    login_retry_after = time.time() + float(cfg.get("login_retry_minutes", 10)) * 60
+                    write_status(cfg, next_pull_due=iso(datetime.fromtimestamp(login_retry_after, RIYADH)))
+                    log(f"بانتظار إكمال تسجيل الدخول في Chrome — إعادة المحاولة بعد {cfg.get('login_retry_minutes', 10)} دقائق")
+                else:
+                    login_retry_after = 0.0
                 write_status(cfg, next_pull_due=iso(datetime.fromtimestamp(time.time() + 3600, RIYADH)))
             time.sleep(cfg["poll_seconds"])
     except KeyboardInterrupt:

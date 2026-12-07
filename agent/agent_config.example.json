@@ -9,5 +9,12 @@
   "pull_timeout_seconds": 2400,
   "heartbeat_commit_minutes": 15,
   "intranet_hosts": ["app.alriyadh.gov.sa", "ups-backoffice.alriyadh.gov.sa"],
-  "cdp_port": 9222
+  "cdp_port": 9222,
+  "auto_open_chrome": true,
+  "chrome_path": "",
+  "profile_dir": "chrome_profile",
+  "login_url": "https://app.alriyadh.gov.sa/SSO/faces/login",
+  "chrome_start_wait_seconds": 45,
+  "boot_network_wait_seconds": 120,
+  "login_retry_minutes": 10
 }
